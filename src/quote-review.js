@@ -1,4 +1,5 @@
-import { align, searchQueries, words } from "./evidence.js";
+import { align, mentionedSpeaker, searchQueries, words } from "./evidence.js";
+import { fetchSourceText, isAccessGate, parsePage } from "./source-fetch.js";
 
 // Only this publisher's editorial fact-check format is supported. A false
 // rating, headline, search snippet, or low transcript match alone is not proof.
@@ -82,8 +83,14 @@ export async function findQuoteRefutation(transcript, post, discovery) {
   const [query] = searchQueries(transcript, post);
   const terms = query?.replace(/\s*interview transcript$/, "");
   if (!terms || words(transcript).length < 18) return null;
-  const reply = await discovery.query(("site:politifact.com/factchecks/ " + terms + " altered video quote").slice(0, 300));
-  const candidates = [...new Map((reply.results || []).flatMap((hit) => {
+  const person = mentionedSpeaker(post.text);
+  const topic = words(transcript).slice(0, 12).filter((word) => word.length > 3 &&
+    !/^(?:like|just|really|will|should|would|could|absolutely|think|going|gonna|right|said|says)$/.test(word)).slice(0, 2).join(" ");
+  const providers = await Promise.all([
+    discovery.query(("site:politifact.com/factchecks/ " + terms + " altered video quote").slice(0, 300)),
+    searchCorrections([person, topic].filter(Boolean).join(" "), discovery.signal)
+  ]);
+  const candidates = [...new Map(providers.flatMap(({ results }) => results || []).flatMap((hit) => {
     const url = reviewUrl(hit.url);
     return url ? [[url, { ...hit, url }]] : [];
   })).values()].slice(0, 4);
@@ -103,4 +110,22 @@ export async function findQuoteRefutation(transcript, post, discovery) {
     };
   }
   return null;
+}
+
+async function searchCorrections(query, signal) {
+  if (!query) return { results: [] };
+  const url = new URL("https://politifact.com/search/");
+  url.searchParams.set("q", query.slice(0, 140));
+  try {
+    const { text } = await fetchSourceText(url, { signal, types: /^text\/html$/, maxBytes: 1_000_000 });
+    const page = parsePage(text);
+    if (isAccessGate(page)) return { results: [] };
+    const results = [...page.querySelectorAll("a[href]")].slice(0, 500).flatMap((a) => {
+      try {
+        const href = reviewUrl(new URL(a.getAttribute("href"), url).href);
+        return href ? [{ url: href, title: a.textContent.trim().slice(0, 180) }] : [];
+      } catch { return []; }
+    });
+    return { results };
+  } catch { return { results: [] }; }
 }

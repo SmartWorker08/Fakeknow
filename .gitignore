@@ -3,3 +3,9 @@ dist/
 artifacts/
 .fakeknow-native/
 *.tmp
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx

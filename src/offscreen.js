@@ -36,11 +36,19 @@ async function media(job) {
   } catch { return null; }
   finally { cancel.abort(); }
 }
-const identity = (job) => job.media ? job.key : job.source ? job.key + ":" + job.source : null;
+const identity = (job) => {
+  const mediaKey = job.media ? job.key : job.source ? job.key + ":" + job.source : null;
+  return mediaKey && mediaKey + (job.useExaSearch ? ":exa" : ":public");
+};
 
 async function verify(job, progress) {
   const began = performance.now();
-  const discovery = createDiscovery(search);
+  const discovery = createDiscovery(job.useExaSearch ? search : null);
+  try { return await check(job, progress, began, discovery); }
+  finally { discovery.close(); }
+}
+
+async function check(job, progress, began, discovery) {
   const prime = () => {
     if (words(job.post.text).length >= 10) discovery.prime(searchQueries("", job.post)[0]);
     const archive = archiveQuery(job.post);
@@ -75,7 +83,7 @@ async function verify(job, progress) {
     return { state: "unknown", label: "Not enough speech",
       reason: "The audio did not provide enough wording to compare with a source." + fallbackNote };
   }
-  progress("Searching for the original…");
+  progress("Searching public sources…");
   const startedSearch = performance.now();
   const result = await findEvidence(transcript.text, job.post, discovery);
   if (audio.truncated) result.reason += " Only the first two minutes were checked.";
@@ -116,8 +124,10 @@ function start(job, key) {
   }
   task.promise = task.promise.then((result) => {
     if (key) running.delete(key);
-    const cacheable = key && (result.state === "confirmed" || (job.prepare && result.state !== "error"));
-    const entry = { result, firstPrepared: job.prepare, until: Date.now() + (result.state === "unknown" ? 30000 : 120000) };
+    const cacheable = key && (["confirmed", "transcript-match", "source-report", "video-lead"].includes(result.state) ||
+      (job.prepare && result.state !== "error"));
+    const short = ["unknown", "video-lead"].includes(result.state);
+    const entry = { result, firstPrepared: job.prepare, until: Date.now() + (short ? 30000 : 120000) };
     if (cacheable) {
       if (results.size >= 32) results.delete(results.keys().next().value);
       results.set(key, entry);

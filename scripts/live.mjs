@@ -8,7 +8,16 @@ const extension = resolve("dist");
 const preparedTest = process.argv.includes("--prepared");
 const coldBudgetTest = process.argv.includes("--cold-budget");
 const refutationTest = process.argv.includes("--quote-refutation");
-assert.ok([preparedTest, coldBudgetTest, refutationTest].filter(Boolean).length <= 1, "Run each test mode in a separate profile.");
+const playerCardTest = process.argv.includes("--player-card");
+const sourceTest = process.argv.includes("--reported-source");
+const discoveryTest = process.argv.includes("--discovery");
+const exaTest = process.argv.includes("--exa");
+const postArg = process.argv.find((arg) => arg.startsWith("--post="))?.slice(7);
+const customPost = postArg && new URL(postArg);
+if (customPost) assert.ok(customPost.origin === "https://x.com" && /^\/[\w]+\/status\/\d+$/.test(customPost.pathname),
+  "Provide a public X post permalink.");
+assert.ok([preparedTest && !sourceTest && !discoveryTest, coldBudgetTest, refutationTest, playerCardTest, sourceTest, discoveryTest, customPost]
+  .filter(Boolean).length <= 1, "Run each test mode in a separate profile.");
 await access(join(extension, "manifest.json"));
 const executablePath = process.env.FAKEKNOW_CHROME ||
   (process.platform === "win32" ? join(tmpdir(), "fakeknow-dev-browser", "chrome-win64", "chrome.exe") : undefined);
@@ -28,20 +37,40 @@ const context = await chromium.launchPersistentContext("", {
 
 const cases = [
   { name: "original-clash-report-clip", path: "https://x.com/clashreport/status/2127814776638095400", start: 2460, end: 2505 },
-  { name: "second-public-x-clip", path: "https://x.com/clashreport/status/2127856844777636287" }
+  { name: "second-public-x-clip", path: "https://x.com/clashreport/status/2127856844777636287", minMatched: 75 }
 ];
 const refutation = {
   name: "refuted-quote", path: "https://x.com/ReOpenChris/status/2054963937150476516",
   correction: "https://politifact.com/factchecks/2026/may/15/tweets/byron-donalds-florida-insider-trading/",
   original: "https://www.youtube.com/watch?v=8XYhLd7jdHE"
 };
+const reportedPlayer = {
+  name: "reported-player", path: "https://x.com/itsreallyvivek/status/2125845659362410777"
+};
+const reportedSource = {
+  name: "reported-keynote", path: "https://x.com/FearedBuck/status/2128139346800758931",
+  video: "https://www.youtube.com/watch?v=vkCIg_LinrI"
+};
+const discoveryCase = {
+  name: "podcast-repost", path: "https://x.com/maverickecom/status/2103163336288256151",
+  chapterId: "jAUrmMs8Ffo", episodeId: "Dgg8XGgDLQ4"
+};
+const selectedCases = customPost ? [{ name: "custom-post", path: customPost.origin + customPost.pathname }] :
+  playerCardTest ? [reportedPlayer] : refutationTest ? [refutation] : sourceTest ? [reportedSource] : discoveryTest ? [discoveryCase] :
+  preparedTest || process.env.FAKEKNOW_SINGLE === "1" ? cases.slice(0, 1) : cases;
 const reports = [];
 const logs = [];
-const routes = { searchCalls: 0 };
+const routes = { searchCalls: 0, exaRequests: 0 };
+let alternateSearchObserved = false;
 context.on("request", (request) => {
   const url = new URL(request.url());
   if (url.origin === "https://mcp.exa.ai" && url.pathname === "/mcp") {
-    if (request.postDataJSON()?.method === "tools/call") routes.searchCalls++;
+    routes.exaRequests++;
+    const requestBody = request.postDataJSON();
+    if (requestBody?.method === "tools/call") {
+      routes.searchCalls++;
+      if (customPost) console.log("Web query:", requestBody.params?.arguments?.query);
+    }
   }
 });
 context.on("console", (message) => {
@@ -59,9 +88,18 @@ try {
   const page = context.pages()[0] || await context.newPage();
   const worker = context.serviceWorkers().find((w) => w.url().endsWith("/background.js")) ||
     await context.waitForEvent("serviceworker", { predicate: (w) => w.url().endsWith("/background.js"), timeout: 10000 });
-  if (preparedTest) {
+  if (preparedTest || exaTest) {
     const id = new URL(worker.url()).hostname;
     await page.goto("chrome-extension://" + id + "/popup.html");
+    const exa = page.getByRole("checkbox", { name: "Include Exa web search" });
+    await exa.waitFor();
+    assert.equal(await exa.isChecked(), false, "Exa must be opt-in.");
+    if (exaTest) {
+      await exa.check();
+      await page.getByText("Exa web search is on.", { exact: true }).waitFor();
+    }
+  }
+  if (preparedTest) {
     const setting = page.getByRole("checkbox", { name: "Prepare visible public videos" });
     assert.equal(await setting.isChecked(), false, "Background preparation must be opt-in.");
     await setting.check();
@@ -81,11 +119,14 @@ try {
     chrome.windows.onFocusChanged.addListener((id) => { if (id !== checks.window) checks.awayFromWindow++; });
     chrome.tabs.onActivated.addListener(({ tabId }) => { if (tabId !== checks.activeTab) checks.awayFromTab++; });
   });
-  for (const test of refutationTest ? [refutation] : preparedTest || process.env.FAKEKNOW_SINGLE === "1" ? cases.slice(0, 1) : cases) {
+  for (const test of selectedCases) {
     const opened = performance.now();
     await page.goto(test.path, { waitUntil: "domcontentloaded", timeout: 35000 });
-    const article = page.locator("article").filter({ has: page.getByRole("button", { name: "Check video with Fakeknow" }) }).first();
-    const button = article.getByRole("button", { name: "Check video with Fakeknow" }).first();
+    const articles = page.locator("article");
+    const article = playerCardTest ? articles.first() :
+      articles.filter({ has: page.getByRole("button", { name: "Check video with Fakeknow" }) }).first();
+    const buttons = article.getByRole("button", { name: "Check video with Fakeknow" });
+    const button = buttons.first();
     const video = article.locator("video").first();
     try { await button.waitFor({ timeout: 18000 }); }
     catch (error) {
@@ -98,6 +139,26 @@ try {
       console.error("Extension workers:", context.serviceWorkers().map((w) => w.url()));
       await page.screenshot({ path: "artifacts/browser-failure.png" });
       throw error;
+    }
+    if (playerCardTest) {
+      const path = new URL(test.path).pathname;
+      assert.ok(await article.locator('a[href$="' + path + '"]').count(), "The button must belong to the requested post.");
+      assert.equal(await buttons.count(), 1, "The video must have one Check button.");
+      assert.equal(await video.isVisible(), true);
+      await button.click({ trial: true });
+      // Measure both boxes in the same frame; X can recreate the video node.
+      const gapReading = await page.waitForFunction(() => {
+        const post = document.querySelector("article");
+        const video = post?.querySelector("video")?.getBoundingClientRect();
+        const button = post?.querySelector("[data-fakeknow]")?.shadowRoot?.querySelector(".check")?.getBoundingClientRect();
+        return video?.height > 0 && button?.height > 0 ? { gap: button.top - video.bottom } : null;
+      }, null, { timeout: 5000 });
+      const { gap } = await gapReading.jsonValue();
+      await gapReading.dispose();
+      assert.ok(gap >= -1, "The Check button must sit below the video instead of covering it: " + gap);
+      reports.push({ name: test.name, url: test.path, checkVisible: true, gapBelowVideoPx: gap });
+      await page.screenshot({ path: "artifacts/" + test.name + ".png" });
+      continue;
     }
     await video.evaluate((v) => {
       v.pause();
@@ -200,6 +261,9 @@ try {
     const tone = await badge.getAttribute("data-tone");
     const rawMetrics = await badge.getAttribute("data-metrics");
     const metrics = rawMetrics ? JSON.parse(rawMetrics) : null;
+    alternateSearchObserved ||= !!(metrics?.newsSearched || metrics?.videoSearchSearched || metrics?.podcastCatalogSearched ||
+      metrics?.transcriptIndexSearched || metrics?.directVideoSearches || metrics?.wikisourceSearched ||
+      metrics?.hansardSearched || metrics?.searchMode === "quote-refutation");
     const uiClickToResultMs = metrics?.uiClickToResultMs;
     const report = { name: test.name, url: test.path, state: result, label, tone, href, details,
       metrics,
@@ -217,8 +281,13 @@ try {
     }
     assert.equal(await detail.isVisible(), false, "Only the result badge should be shown until evidence is opened.");
     assert.equal(await badge.getAttribute("aria-expanded"), "false");
-    assert.equal(label, result === "confirmed" ? "Verified" : result === "refuted" ? "Fake" : "Error");
-    assert.equal(tone, result === "confirmed" ? "verified" : result === "refuted" ? "fake" : "error");
+    const expectedBadge = {
+      confirmed: ["Verified", "verified"], "transcript-match": ["Transcript Match", "match"],
+      "source-report": ["Source Found", "match"],
+      "video-lead": ["Video Candidate", "inconclusive"],
+      refuted: ["Fake", "fake"], error: ["Error", "error"]
+    };
+    assert.deepEqual([label, tone], expectedBadge[result] ?? ["Inconclusive", "inconclusive"]);
     await badge.click();
     assert.equal(await badge.getAttribute("aria-expanded"), "true");
     assert.equal(await detail.isVisible(), true, "The result badge should open the evidence or error details.");
@@ -250,17 +319,83 @@ try {
       await article.locator('[data-fakeknow] [data-delivery="cache"]').waitFor({ timeout: 5000 });
       report.repeatMs = Math.round(performance.now() - again);
       console.log("Repeat check from the local result cache:", report.repeatMs + " ms");
+    } else if (test.video) {
+      assert.equal(result, "source-report", details);
+      assert.equal(href, test.video, "The reported event should link the organizer's recording.");
+      const reportLink = article.getByRole("link", { name: "Read matching quotes" });
+      assert.equal(new URL(await reportLink.getAttribute("href")).hostname, "www.testingcatalog.com");
+      assert.match(details, /Blockchain Life 2026/);
+      assert.ok(report.metrics.matchedWords >= 9, "The report must quote words recognized from the actual clip.");
+      assert.equal(report.metrics.sourceTime, undefined, "A video listing does not establish a timestamp.");
+      // Playwright observes service worker requests but does not surface
+      // requests owned by Chrome's offscreen extension document here.
+      assert.equal(report.metrics.newsSearched, true);
+      assert.ok(report.metrics.newsArticleCount >= 1);
+      assert.equal(report.metrics.videoSearchSearched, true);
+      assert.ok(report.metrics.videoCandidateCount >= 1);
+      const again = performance.now();
+      await button.click();
+      await article.locator('[data-fakeknow] [data-delivery="cache"]').waitFor({ timeout: 5000 });
+      report.repeatMs = Math.round(performance.now() - again);
+      assert.equal(await badge.textContent(), "Source Found");
+      console.log("Repeat source lookup from the local result cache:", report.repeatMs + " ms");
+    } else if (test.chapterId) {
+      assert.ok(["confirmed", "transcript-match", "video-lead"].includes(result), details);
+      assert.ok(href, "A useful source result must link a public page.");
+      const source = new URL(href);
+      if (result === "video-lead") {
+        assert.equal(source.origin, "https://www.youtube.com");
+        assert.equal(source.searchParams.get("v"), test.chapterId);
+        assert.equal(source.searchParams.get("t"), "238s", "Use the platform chapter, not an inferred match time.");
+        assert.equal(report.metrics.sourceTime, undefined);
+        assert.equal(report.metrics.matchedWords, undefined, "A listing is not transcript evidence.");
+      } else {
+        assert.ok(report.metrics.matchedWords >= 120, "An evidence result must match the bulk of the real speech.");
+        if (result === "confirmed") assert.equal(source.searchParams.get("v"), test.episodeId);
+      }
+      const again = performance.now();
+      await button.click();
+      await article.locator('[data-fakeknow] [data-delivery="cache"]').waitFor({ timeout: 5000 });
+      report.repeatMs = Math.round(performance.now() - again);
+      assert.equal(await badge.textContent(), label);
+    } else if (customPost) {
+      assert.equal(report.metrics.post, customPost.pathname.split("/").at(-1), "Analysis must belong to the requested post.");
     } else {
-      assert.ok(["confirmed", "partial", "unknown", "lead"].includes(result), details);
+      assert.ok(["confirmed", "transcript-match", "source-report", "video-lead", "partial", "unknown", "lead"].includes(result), details);
       assert.ok(!href?.includes("-c2zvob2TN0"), "The unrelated clip must not reuse the previous source.");
+      if (test.minMatched) {
+        assert.ok(["confirmed", "transcript-match"].includes(result), "A strong text match must be visible as a successful find: " + details);
+        assert.ok(href && report.metrics.matchedWords >= test.minMatched, "The expanded search must find substantial matching wording.");
+        const transcriptLink = article.getByRole("link", { name: "Open transcript evidence" });
+        const evidence = await transcriptLink.count() ? await transcriptLink.getAttribute("href") : href;
+        assert.doesNotMatch(new URL(evidence).hostname, /(^|\.)(?:youtube\.com|youtu\.be)$/,
+          "The matched excerpt must be backed by evidence beyond a bare YouTube link.");
+        if (result === "transcript-match") {
+          const { matchedWords, transcribedWords } = report.metrics;
+          assert.ok(matchedWords >= Math.max(24, transcribedWords * 0.8), "A transcript match must cover enough of the clip.");
+          assert.equal(await detail.locator("strong").textContent(), "Transcript match");
+          assert.ok(details.includes(matchedWords + " of " + transcribedWords + " recognized words match this source."));
+          assert.match(details, /No matching timestamp in the recording was verified|the recording was not verified/);
+          assert.equal(await link.isVisible(), true);
+          const again = performance.now();
+          await button.click();
+          await article.locator('[data-fakeknow] [data-delivery="cache"]').waitFor({ timeout: 5000 });
+          report.repeatMs = Math.round(performance.now() - again);
+          assert.equal(await badge.textContent(), "Transcript Match");
+          console.log("Repeat transcript match from the local result cache:", report.repeatMs + " ms");
+        }
+      }
     }
   }
-  assert.ok(routes.searchCalls > 0, "The extension must run live web searches.");
+  if (playerCardTest) assert.equal(routes.searchCalls, 0, "Mounting the player card must not start a search.");
+  else assert.ok(routes.searchCalls > 0 || alternateSearchObserved, "The extension must run live online searches.");
+  if (exaTest && !playerCardTest) assert.ok(routes.exaRequests > 0, "Opt-in web search must reach Exa.");
   if (coldBudgetTest) {
     const cold = reports[0].clickToResultMs;
     assert.ok(cold < 2000, "Cold first-click target: under 2000 ms; measured " + cold + " ms.");
   }
-  console.log("Live checks passed with real X media and online sources.");
+  console.log(playerCardTest ? "The Check button is visible on the reported X post." :
+    "Live checks passed with real X media and online sources.");
   if (process.env.FAKEKNOW_HOLD === "1") {
     console.log("The browser will stay open for visual inspection for 60 seconds.");
     await new Promise((resolve) => setTimeout(resolve, 60000));
@@ -277,10 +412,14 @@ try {
     }).catch(() => null);
     console.log("Window isolation:", JSON.stringify({ ...ui, newPlaywrightPages: openedPages.length }));
     console.log("Live routes:", JSON.stringify(routes));
-    const mode = refutationTest ? "quote-refutation-" : preparedTest ? "prepared-" : coldBudgetTest ? "cold-budget-" : "";
-    await writeFile("artifacts/" + mode + "live-results.json",
+    const mode = customPost ? "custom-post-" : sourceTest ? (preparedTest ? "reported-source-prepared-" : "reported-source-") :
+      discoveryTest ? (preparedTest ? "discovery-prepared-" : "discovery-") :
+      playerCardTest ? "player-card-" : refutationTest ? "quote-refutation-" :
+      preparedTest ? "prepared-" : coldBudgetTest ? "cold-budget-" : "";
+    await writeFile("artifacts/" + (exaTest ? "exa-" : "") + mode + "live-results.json",
       JSON.stringify({ reports, logs, ui, routes, newPlaywrightPages: openedPages.length }, null, 2));
     if (viewer) {
+      if (!exaTest) assert.equal(routes.exaRequests, 0, "Default mode must not contact Exa, even during preparation.");
       assert.ok(ui, "No-window and focus telemetry must be available.");
       assert.equal(ui.newWindows, 0, "No helper windows, even temporarily.");
       assert.equal(ui.newTabs, 0, "No helper tabs, even temporarily.");

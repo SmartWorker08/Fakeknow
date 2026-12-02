@@ -24,7 +24,11 @@ async function rpc(method, params, connection, notification = false) {
   });
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    if (response.status === 429) limitedUntil = Date.now() + 30000;
+    if (response.status === 429) {
+      const after = response.headers.get("Retry-After");
+      const wait = after && (/^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now());
+      limitedUntil = Date.now() + Math.min(120_000, Math.max(1000, wait || 30_000));
+    }
     throw Error(response.status === 429 ? "rate-limited" : response.status === 404 ? "session-expired" : "unavailable");
   }
   if (notification) {
@@ -97,6 +101,23 @@ function hits(content) {
   return [...items.values()];
 }
 
+async function requestSearch(query) {
+  const call = async (connection) => {
+    const { result } = await rpc("tools/call", {
+      name: TOOL, arguments: { query, numResults: 12, contextMaxCharacters: 2500 }
+    }, connection);
+    return hits(result.content);
+  };
+  const current = initialize();
+  const connection = await current;
+  try { return await call(connection); }
+  catch (error) {
+    if (error.message !== "session-expired") throw error;
+    if (session === current) session = undefined;
+    return call(await initialize());
+  }
+}
+
 export async function searchWeb(query) {
   if (typeof query !== "string" || !query.trim() || query.length > 300) return { results: [], blocked: true };
   const current = cached.get(query);
@@ -104,13 +125,8 @@ export async function searchWeb(query) {
   if (Date.now() < limitedUntil) return { results: [], blocked: true, reason: "rate-limited" };
   const task = (async () => {
     try {
-      const connection = await initialize();
-      const { result } = await rpc("tools/call", {
-        name: TOOL, arguments: { query, numResults: 12, contextMaxCharacters: 2500 }
-      }, connection);
-      return { results: hits(result.content), blocked: false };
+      return { results: await requestSearch(query), blocked: false };
     } catch (error) {
-      if (error.message === "session-expired") session = undefined;
       cached.delete(query);
       return { results: [], blocked: true, reason: error.message === "rate-limited" ? "rate-limited" : "unavailable" };
     }

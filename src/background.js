@@ -75,11 +75,11 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 async function routeJob(message, tab) {
+  const { prepareVisibleClips, useExaSearch } = await chrome.storage.local.get(["prepareVisibleClips", "useExaSearch"]);
   if (message.type === "prepare") {
     if (!tab.active || tab.incognito) return { ok: true, started: false };
-    const { prepareVisibleClips } = await chrome.storage.local.get("prepareVisibleClips");
     if (prepareVisibleClips !== true) return { ok: false };
   }
   await openWorker();
-  return chrome.runtime.sendMessage({ ...message, to: "offscreen", tabId: tab.id });
+  return chrome.runtime.sendMessage({ ...message, to: "offscreen", tabId: tab.id, useExaSearch: useExaSearch === true });
 }

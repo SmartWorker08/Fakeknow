@@ -1,9 +1,11 @@
 const checkbox = document.querySelector("#prepare");
+const exa = document.querySelector("#exa");
 const status = document.querySelector("#status");
 try {
-  const { prepareVisibleClips } = await chrome.storage.local.get("prepareVisibleClips");
+  const { prepareVisibleClips, useExaSearch } = await chrome.storage.local.get(["prepareVisibleClips", "useExaSearch"]);
   checkbox.checked = prepareVisibleClips === true;
-  checkbox.disabled = false;
+  exa.checked = useExaSearch === true;
+  checkbox.disabled = exa.disabled = false;
 } catch {
   status.textContent = "Could not load settings.";
 }
@@ -15,4 +17,15 @@ checkbox.addEventListener("change", async () => {
     checkbox.checked = !checkbox.checked;
     status.textContent = "Could not save this setting.";
   }
+});
+exa.addEventListener("change", async () => {
+  const checked = exa.checked;
+  exa.disabled = true;
+  try {
+    await chrome.storage.local.set({ useExaSearch: checked });
+    status.textContent = checked ? "Exa web search is on." : "Exa web search is off.";
+  } catch {
+    exa.checked = !checked;
+    status.textContent = "Could not save this setting.";
+  } finally { exa.disabled = false; }
 });

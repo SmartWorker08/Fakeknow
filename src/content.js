@@ -7,7 +7,16 @@ const jobs = new Map();
 const actions = new WeakMap();
 const keepPaused = new Set();
 const mounts = new WeakMap();
+const postCards = new WeakMap();
 const playlists = new Map();
+const badges = {
+  confirmed: { tone: "verified", text: "Verified" },
+  "transcript-match": { tone: "match", text: "Transcript Match" },
+  "source-report": { tone: "match", text: "Source Found" },
+  "video-lead": { tone: "inconclusive", text: "Video Candidate" },
+  refuted: { tone: "fake", text: "Fake" },
+  error: { tone: "error", text: "Error" }
+};
 const mediaId = (url) => /\/(?:amplify_video(?:_thumb)?|ext_tw_video(?:_thumb)?|tweet_video_thumb)\/(\d+)\//.exec(url)?.[1];
 const playlist = /^https:\/\/video\.twimg\.com\/(?:amplify_video|ext_tw_video)\/\d+\/pl\/(?:mp4a\/(64000|128000)\/)?[^/?]+\.m3u8(?:\?|$)/;
 const remember = (entry) => {
@@ -92,13 +101,15 @@ function makeCard() {
   host.dataset.fakeknow = "";
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<style>
-    :host{display:block;color:inherit;font:inherit}
+    :host{display:block;position:relative;z-index:1;color:inherit;font:inherit}
     [hidden]{display:none!important}
     .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:7px 0 3px;font:13px system-ui}
     button{font:600 12px system-ui;color:inherit;background:transparent;border:1px solid #71808e;border-radius:20px;padding:4px 10px;cursor:pointer}
     button:disabled{opacity:.55;cursor:progress}button:focus-visible,a:focus-visible{outline:2px solid #1d9bf0;outline-offset:3px}
+    .check{color:#fff;background:#1d5fbc;border-color:#1d5fbc}
     .badge{color:#334155;background:#edf2f7;border-color:#94a3b8}
     .badge[data-tone="verified"]{color:#14532d;background:#dcfce7;border-color:#7bb391}
+    .badge[data-tone="match"]{color:#1e3a8a;background:#dbeafe;border-color:#7aa6de}
     .badge[data-tone="fake"]{color:#991b1b;background:#fee2e2;border-color:#d58e8e}
     .evidence{margin:7px 0;font:13px system-ui}
     .evidence p{margin:5px 0;white-space:pre-wrap}
@@ -142,10 +153,8 @@ function render(card, state) {
   card.details.hidden = true;
   card.badge.setAttribute("aria-expanded", "false");
   card.badge.hidden = !state.state;
-  // Error means no defensible verdict. Only positive refutation evidence
-  // can show Fake; the other evidence states remain available in the details.
-  const tone = state.state === "confirmed" ? "verified" : state.state === "refuted" ? "fake" : "error";
-  card.badge.textContent = !state.state ? "" : tone === "verified" ? "Verified" : tone === "fake" ? "Fake" : "Error";
+  const { tone, text } = badges[state.state] ?? { tone: "inconclusive", text: "Inconclusive" };
+  card.badge.textContent = state.state ? text : "";
   card.badge.title = state.state ? state.label + " — open details" : "";
   card.badge.dataset.tone = tone;
   card.badge.dataset.state = state.state || "";
@@ -183,7 +192,38 @@ function unmount(row) {
   row.host.remove();
   rows.delete(row);
   mounts.delete(row.anchor);
+  postCards.get(row.article)?.delete(row.key);
   preparation.forget(row);
+}
+
+function playerAnchor(video, article) {
+  const control = video.closest("[data-press-control]");
+  const candidate = video.closest('[data-testid="videoComponent"]') ||
+    control?.parentElement.closest('[style*="aspect-ratio"]') ||
+    video.closest('[data-testid="videoPlayer"]') || control || video.parentElement;
+  return candidate !== article && article.contains(candidate) ? candidate : video;
+}
+
+function keepCardBelowVideo(card, article) {
+  if (article.lastElementChild === card.host) return;
+  const video = card.video.getBoundingClientRect();
+  if (video.width <= 0 || video.height <= 0) return;
+  const row = card.host.getBoundingClientRect();
+  if (!row.width || !row.height || row.top < video.bottom - 1) article.append(card.host);
+}
+
+function placeCard(card, article) {
+  let boundary = card.anchor;
+  // Some X layouts wrap the player in positioned or clipped layers.
+  // Keep the card outside those layers without observing the whole post.
+  for (let parent = boundary.parentElement; parent && parent !== article; parent = parent.parentElement) {
+    const style = getComputedStyle(parent);
+    if (style.position === "absolute" || style.position === "fixed" ||
+        style.overflowX !== "visible" || style.overflowY !== "visible" || style.clipPath !== "none" ||
+        /\b(?:paint|strict|content)\b/.test(style.contain)) boundary = parent;
+  }
+  boundary.after(card.host);
+  keepCardBelowVideo(card, article);
 }
 
 function scan() {
@@ -193,31 +233,46 @@ function scan() {
     const post = postFor(video);
     if (!post) continue;
     const key = mediaKey(video, post);
-    const control = video.closest("[data-press-control]");
-    const anchor = control?.parentElement.closest('[style*="aspect-ratio"]') ||
-      video.closest('[data-testid="videoPlayer"]') || control || video.parentElement;
+    const article = video.closest("article");
+    const anchor = playerAnchor(video, article);
     if (players.has(anchor)) continue;
     players.add(anchor);
-    const prior = mounts.get(anchor);
-    if (prior?.key === key && prior.host.isConnected) {
-      // X can replace the video element while its player container stays put.
-      // Preserve the actual button so a pointer or keyboard action isn't lost.
+    let cards = postCards.get(article);
+    if (!cards) postCards.set(article, cards = new Map());
+    const prior = cards.get(key);
+    const old = mounts.get(anchor);
+    if (old && old !== prior) unmount(old);
+    if (prior) {
+      if (seen.has(prior)) continue;
+      // Reuse the control even if X replaces the player wrapper for this media.
+      // If the control is still connected, do not move it during hydration.
+      const moved = prior.anchor !== anchor;
+      if (moved) {
+        preparation.forget(prior);
+        mounts.delete(prior.anchor);
+        prior.anchor = anchor;
+        mounts.set(anchor, prior);
+      }
       prior.video = video;
       prior.post = post;
+      if (!article.contains(prior.host)) placeCard(prior, article);
+      else keepCardBelowVideo(prior, article);
+      if (moved) preparation.watch(prior);
       seen.add(prior);
       continue;
     }
-    if (prior) unmount(prior);
     const card = makeCard();
     card.key = key;
+    card.article = article;
     card.video = video;
     card.post = post;
     card.anchor = anchor;
-    anchor.after(card.host);
+    placeCard(card, article);
     card.request = (type, id) => chrome.runtime.sendMessage({
       type, id, key, post: card.post, source: findSource(card.video), media: mediaId(card.video.poster || "")
     });
     mounts.set(anchor, card);
+    cards.set(key, card);
     rows.add(card);
     seen.add(card);
     preparation.watch(card);
