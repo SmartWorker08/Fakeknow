@@ -4,8 +4,6 @@
 
 <h1 align="center">Fakeknow</h1>
 
-[![Play the Fakeknow demo](docs/media/fakeknow-demo.png)](docs/media/fakeknow-demo.mp4)
-
 **Find the source of a public X video without playing it.** Fakeknow is a Chrome extension for Windows. It turns speech into text on your PC, looks for the same wording online, and links to the matching passage when it finds enough evidence.
 
 **Fakeknow checks whether a quote can be traced to the original recording.** It does not fact-check the speaker's opinion or prove that the audio or video is authentic or unedited.
