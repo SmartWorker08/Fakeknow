@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Fakeknow",
+  "version": "0.2.2",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtSkkT+Pw9uMmPmh80541Gu7HnXcK8TJYr1y4J1SdAn3142/4IwpydH2cgdL+ox0zjWHFM1TOEfm6DHUBath9YUng41x+4ZyTA216jUqM78ytngFAMLu+rfx+oAVLRhwZyNORSsgLHqyBriTrynjSLTyiRFDey3mcvVqgQzq3loD9xTy3SQDpCRrMFhpKUpJyDP1Ct0VI0hfDZZC81cOL5psVfBMQ2NyT1pQSHz1vc5w9XbLUYcuRcAXDvvMNs+aMnVHCJbKP5tO/EeqLPjlI08+UdXEwJhThhPCcMs9jGGskyf5JfnB5MeH49hYSZORMUM1KeJuVCVaT3VHBjZumtwIDAQAB",
+  "description": "Find the original source and context for public X videos.",
+  "minimum_chrome_version": "120",
+  "permissions": ["offscreen", "nativeMessaging", "storage"],
+  "action": { "default_title": "Fakeknow settings", "default_popup": "popup.html" },
+  "host_permissions": ["https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    { "matches": ["https://x.com/*", "https://twitter.com/*"], "js": ["content.js"], "run_at": "document_start" },
+    { "matches": ["https://platform.twitter.com/embed/Tweet.html*"], "js": ["embed-observer.js"], "all_frames": true, "run_at": "document_start" }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "fakeknow",
+  "version": "0.2.2",
+  "private": true,
+  "type": "module",
+  "description": "Open-source Chrome extension for finding the original context behind X videos",
+  "license": "MIT",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "setup:windows": "node scripts/setup-windows.mjs",
+    "package:whisper:windows": "node scripts/package-whisper-windows.mjs",
+    "test:native": "node scripts/test-native.mjs",
+    "check": "node scripts/check.mjs",
+    "test:live": "node scripts/live.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "^1.58.0"
+  }
+}

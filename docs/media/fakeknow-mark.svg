@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Fakeknow: a magnifying glass around a sound wave</title>
+  <rect x="3" y="3" width="122" height="122" rx="32" fill="#101c2c" stroke="#30455b" stroke-width="2"/>
+  <path d="m76 77 19 19" fill="none" stroke="#69f0c3" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="55" cy="55" r="29" fill="#101c2c" stroke="#eef8ff" stroke-width="7"/>
+  <path d="M43 52v6m12-13v20m12-15v10" fill="none" stroke="#69f0c3" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="99" cy="29" r="4" fill="#69f0c3"/>
+</svg>
